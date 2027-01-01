@@ -1,0 +1,102 @@
+// mode: run
+// `extern "C" fn` as the body of a thread the program did not start: it has no context of the runtime until the entry
+// of the callback gives it one. It allocates, prints and keeps eight threads apart.
+link "libc.so.6"
+
+extern "C" {
+  fn pthread_create(thread: Ptr<Int>, attributes: Ptr<UInt8>, start: Ptr<UInt8>, argument: Ptr<UInt8>) -> Int32
+  fn pthread_join(thread: Int, result: Ptr<Int>) -> Int32
+}
+
+// its argument is a range to add up; the sum goes back in the same cells
+extern "C" fn add_up(cells: Ptr<Int>) -> Int {
+  unsafe {
+    let from = cells.read()
+    let to = cells.add(1).read()
+    var numbers = List<String>.new()
+    for i in from..to { numbers.push("{i}") }
+    var sum = 0
+    for text in numbers { sum = sum + text.len() }
+    for i in from..to { sum = sum + i }
+    cells.add(2).write(sum)
+  }
+  return 0
+}
+
+// the state a thread the library starts works on: it comes as the pointer the library was given
+extern "C" fn record(raw: Ptr<UInt8>) -> Int {
+  unsafe {
+    let log = Shared<Locked<List<String>>>.from_raw(raw)
+    log.with(|entries| {
+      entries.push("entry {entries.len()}")
+      return 0
+    })
+  }
+  return 0
+}
+
+fn recorded() -> String {
+  let log = Shared.new(Locked.new(List<String>.new()))
+  unsafe {
+    let raw = log.into_raw()
+    let handles = Ptr<Int>.alloc(4)
+    for k in 0..4 {
+      let made = pthread_create(handles.add(k), Ptr<UInt8>.null(), record, raw)
+      assert_eq(made, 0)
+    }
+    for k in 0..4 {
+      let joined = pthread_join(handles.add(k).read(), Ptr<Int>.null())
+      assert_eq(joined, 0)
+    }
+    handles.free()
+    Shared<Locked<List<String>>>.release_raw(raw)
+  }
+  return log.with(|entries| {
+    var text = String.new()
+    for entry in entries { text.push_str("{entry}; ") }
+    return move text
+  })
+}
+
+fn threads(count: Int) -> Int {
+  var total = 0
+  unsafe {
+    let handles = Ptr<Int>.alloc(count)
+    let cells = Ptr<Int>.alloc(count * 3)
+    for k in 0..count {
+      cells.add(3 * k).write(k * 1000)
+      cells.add(3 * k + 1).write(k * 1000 + 1000)
+      let made = pthread_create(handles.add(k), Ptr<UInt8>.null(), add_up, Ptr<UInt8>.from_addr(cells.add(3 * k).addr()))
+      assert_eq(made, 0)
+    }
+    for k in 0..count {
+      let joined = pthread_join(handles.add(k).read(), Ptr<Int>.null())
+      assert_eq(joined, 0)
+      total = total + cells.add(3 * k + 2).read()
+    }
+    handles.free()
+    cells.free()
+  }
+  return total
+}
+
+fn main() {
+  // as any other function
+  unsafe {
+    let cell = Ptr<Int>.alloc(3)
+    cell.write(1)
+    cell.add(1).write(4)
+    print(add_up(cell))
+    print(cell.add(2).read())
+    cell.free()
+  }
+  print(recorded())
+  let first = threads(8)
+  for _round in 0..20 { assert_eq(threads(8), first) }
+  print(first)
+  scope {
+    let worker = spawn move || threads(2)
+    let total = worker.join()
+    print("{total}")
+  }
+}

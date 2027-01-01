@@ -5956,6 +5956,8 @@ fn main() {
         if file.nodes.at(decl).tag == "Trait" { e.traits.push(decl) }
         if file.nodes.at(decl).tag == "Const" { e.consts.push(decl) }
         if file.nodes.at(decl).tag == "Fn" {
+          // the entry a library calls is written by the IR pipeline
+          if ast.is_callback(file.nodes, decl) { unsupported("`extern \"C\" fn`") }
           e.nodes.push(decl)
         }
         at = file.nodes.at(at).end

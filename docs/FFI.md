@@ -7,7 +7,7 @@ Status: experimental. Sections 1-5, 8 and 10 are design and research notes; sect
 | `extern "C" { fn .. }`, `link ".."`, variadic declarations | `from <os> "lib"`, `optional` libraries, `@link_name` |
 | sized integers, `Float`/`Float32`, `Ptr<T>`, lexical `unsafe` blocks | `CInt`/`CChar`/`USize` aliases, `Ptr<Void>`, `RawFn`, `Never`, `CStr`/`c".."` |
 | Native Linux x86-64 and AArch64; Windows PE with a Universal CRT subset | `@c struct`, struct by value, `view`/`mut` extern parameters |
-| | callbacks (`extern "C" fn` with a body), `#![forbid(unsafe)]`, the `ffi` capability, binding generator |
+| callbacks (`extern "C" fn` with a body) on Linux and macOS, section 6.3 | callbacks on Windows, `#![forbid(unsafe)]`, the `ffi` capability, binding generator |
 
 `Ptr<T>` can be read, written and offset inside `unsafe` (`p.read()`, `p.write(v)`, `p.add(n)`, `p.sub(n)`, `p.offset_from(q)`, `p.addr()`, `Ptr<T>.from_addr(a)`; element types `Int`, `UInt64`, `UInt8`, `Ptr<..>`; null read/write panics; no bounds or alignment checks; no `*p` sugar or struct field access through a pointer yet), so native buffers can be filled and inspected without helper native code (`tests/ptr_rw.yx`). `extern "C" { fn ... }` declarations, `link "..."`, native scalar prototypes and direct calls work through the native backend. Linux native builds use eager ELF imports and pass scalar integers, pointers and floats through SysV on x86-64 and AAPCS64 on AArch64. An extern parameter declared as `Text` receives a pointer to NUL-terminated UTF-8 bytes for either a literal or a typed `Text` value. `Ptr<T>` is accepted as a raw native ABI parameter or result, and extern calls require a lexical `unsafe { ... }` block. The dynamic ELF writer maps code and read-only literals RX and loader metadata/GOT/runtime state RW in separate page-aligned `PT_LOAD`s, with a non-executable RW stack. Variadic declarations/calls (section 6.1) work on both native Linux targets. AArch64 imports require the corresponding glibc loader and shared libraries. AArch64 executables with both native imports and Yerux workers use pthreads so workers have libc TLS. Windows PE supports a small [Universal CRT subset](WINDOWS.md#current-cross-build-audit-and-wine-verification). A first-class `CString` helper remains unimplemented.
 
@@ -186,6 +186,17 @@ extern "C" {
 `= "symbol"` after the signature makes the function call that symbol of the linked libraries instead of the one with its
 own name. The same symbol may appear under several names, each with its own signature; the compiler does not check that
 the signature is one the symbol accepts. Test: `tests/ffi_symbol.yx`.
+
+### Callbacks (implemented on Linux and macOS, experimental)
+
+```
+extern "C" fn compare(a: Ptr<Int>, b: Ptr<Int>) -> Int32 { .. }
+```
+
+A function with a body that a library can call. Used as a value, under `unsafe`, its name is its address, a
+`Ptr<UInt8>`, to pass to an `extern` function. It may be called on the thread that made the call, on a worker or on a
+thread the library started; a panic inside it ends the program. `Shared<T>` reaches it as a pointer (`into_raw`,
+`from_raw`, `release_raw`). Signatures, rules and what happens on entry: [DESIGN-CALLBACKS](DESIGN-CALLBACKS.md).
 
 ### 6.1 Variadic calls (implemented)
 

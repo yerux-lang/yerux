@@ -1,0 +1,26 @@
+error: callback 'owned' takes and returns only plain machine values
+ --> tests/e2735_callback_rules.yx:3:15
+  |
+3 | extern "C" fn owned(s: String) -> Int { return s.len() }
+  |               ^^^^^
+  = supported types are Int, the sized integers, Bool, Char, Float, Float32 and Ptr<T>, without `view`, `mut` or generic parameters
+
+error: callback 'many' has more than 8 parameters
+ --> tests/e2735_callback_rules.yx:5:15
+  |
+5 | extern "C" fn many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int) { }
+  |               ^^^^
+
+error: the address of callback 'fine' requires an unsafe block
+  --> tests/e2735_callback_rules.yx:11:17
+   |
+11 |   let address = fine
+   |                 ^^^^
+   = why: the compiler cannot check that whoever receives it calls it with that signature
+
+error: Shared.into_raw requires an unsafe block
+  --> tests/e2735_callback_rules.yx:13:13
+   |
+13 |   let raw = state.into_raw()
+   |             ^^^^^^^^^^^^^^^^
+   = why: the compiler cannot check what a pointer holds when it comes back from a library

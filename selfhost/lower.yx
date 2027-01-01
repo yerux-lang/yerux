@@ -108,6 +108,9 @@ struct Lower {
   heap_order: List<String>,
   signatures: List<Signature>,
   foreign: List<Foreign>,
+  // the signatures that are `extern "C" fn`, and whether the program takes the address of one
+  callbacks: List<Int>,
+  takes_callback: Bool,
   templates: List<Template>,
   // the first node of the library's declarations, and whether the function being lowered is one of them
   library: Int,
@@ -1343,6 +1346,7 @@ fn expression(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
 fn value(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
   let kind = tag(tree, node)
   if is_function_item(l, tree, node) { return item_value(l, tree, node) }
+  if is_callback_item(l, tree, node) { return callback_address(l, tree, node) }
   if is_variant(l, tree, node) { return variant(l, tree, node) }
   if kind == "Int" || kind == "Char" { return constant(l, number(tree, ast.child(tree, node, 0))) }
   if kind == "Float" { return float_literal(l, tree, node) }
@@ -3678,7 +3682,7 @@ fn library_function(l: mut Lower, index: Int) -> ir.Function {
   var slots = List<Int>.new()
   for slot in l.slots { slots.push(slot) }
   return ir.Function {
-    name: String.from(name), params: parameters, registers: l.registers, lib: true,
+    name: String.from(name), params: parameters, registers: l.registers, lib: true, callback: String.new(),
     ranges: List<ir.Range>.new(), slots: move slots, blocks: move blocks,
   }
 }
@@ -7213,6 +7217,47 @@ fn type_name(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> String {
   return type_terms.apply(name, given)
 }
 
+// The parameters of a callback arrive from a library, which leaves the bits above a narrow value as they are: they are
+// extended here. The result is the class of each parameter and of the result, for the entry the backend writes.
+fn enter_callback(l: mut Lower, tree: view List<ast.AstNode>, parameters: Int, result: view String) -> String {
+  var classes = String.new()
+  var at = parameters + 1
+  while at < tree.at(parameters).end {
+    let id = binding(l, tree, at)
+    let ty = String.from(l.checked.bindings.at(id))
+    var range = narrow_range(ty)
+    if ty == "Bool" { range = String.from("U8") }
+    if ty == "Char" || ty == "Float32" { range = String.from("U32") }
+    if range != "" {
+      let arrived = l.values.at(id)
+      l.values.set(id, numeric(l, "Ext({range})", arrived, -1))
+    }
+    if is_float(ty) { classes.push_str("f") } else { classes.push_str("i") }
+    at = tree.at(at).end
+  }
+  if result == "" { classes.push_str(":v") } else if is_float(result) { classes.push_str(":f") } else { classes.push_str(":i") }
+  return move classes
+}
+
+// The address of `extern "C" fn`: the backend gives the entry it wrote for the system, and keeps the context of each
+// thread in a key of the system's thread library
+fn callback_address(l: mut Lower, tree: view List<ast.AstNode>, node: Int) -> Int {
+  let target = named_target(l, ast.name_at(tree, node, 0))
+  if target < 0 { unsupported("the address of this callback") }
+  l.takes_callback = true
+  let code = register(l)
+  emit(l, instruction(ir.Kind.FnAddr, code, -1, -1, target))
+  return code
+}
+
+fn is_callback_item(l: view Lower, tree: view List<ast.AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Var" || l.bound.identities.at(node) >= 0 || expression_type(l, node) != "Ptr<UInt8>" {
+    return false
+  }
+  let target = named_target(l, ast.name_at(tree, node, 0))
+  return target >= 0 && l.callbacks.contains(target)
+}
+
 fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -> ir.Function {
   l.blocks = List<ir.Block>.new()
   l.closed = List<Bool>.new()
@@ -7271,6 +7316,8 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
     at = tree.at(at).end
   }
   let count = l.registers
+  var classes = String.new()
+  if ast.is_callback(tree, node) { classes = enter_callback(l, tree, parameters, result) }
   mark_lent(l, tree, node)
   l.owned = List<Owned>.new()
   var ordinal = 0
@@ -7321,6 +7368,7 @@ fn function(l: mut Lower, tree: view List<ast.AstNode>, node: Int, index: Int) -
     params: count,
     registers: l.registers,
     lib: l.in_library,
+    callback: move classes,
     ranges: List<ir.Range>.new(),
     slots: move slots,
     blocks: move blocks,
@@ -7955,7 +8003,7 @@ fn thunk(l: mut Lower, target: Int) -> ir.Function {
   var slots = List<Int>.new()
   for slot in l.slots { slots.push(slot) }
   return ir.Function {
-    name: "{l.signatures.at(target).name}__fnv", params: count, registers: l.registers, lib: false,
+    name: "{l.signatures.at(target).name}__fnv", params: count, registers: l.registers, lib: false, callback: String.new(),
     ranges: List<ir.Range>.new(), slots: move slots, blocks: move blocks,
   }
 }
@@ -8070,6 +8118,7 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
     params: parameters,
     registers: l.registers,
     lib: false,
+    callback: String.new(),
     ranges: List<ir.Range>.new(),
     slots: move slots,
     blocks: move blocks,
@@ -9759,6 +9808,10 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   l.first = declarations.len() + l.lifted.len()
   for k in 0..declarations.len() {
     let node = declarations.at(k)
+    if node >= 0 && ast.is_callback(tree, node) { l.callbacks.push(k) }
+  }
+  for k in 0..declarations.len() {
+    let node = declarations.at(k)
     l.host = k
     if node >= 0 { out.functions.push(function(l, tree, node, k)) } else { out.functions.push(library_function(l, k)) }
   }
@@ -9769,6 +9822,12 @@ fn program(l: mut Lower, tree: view List<ast.AstNode>) -> ir.Program {
   while k < l.helpers.len() {
     out.functions.push(routine(l, tree, k))
     k = k + 1
+  }
+  if l.takes_callback {
+    // what the entry of a callback keeps the context of a thread with; found by name, after the program's own
+    for name in ["pthread_key_create", "pthread_getspecific", "pthread_setspecific"] {
+      out.externs.push(String.from(name))
+    }
   }
   for row in l.vtables {
     var copied = List<Int>.new()
@@ -10403,6 +10462,8 @@ fn main() {
     heap_order: List<String>.new(),
     signatures: List<Signature>.new(),
     foreign: List<Foreign>.new(),
+    callbacks: List<Int>.new(),
+    takes_callback: false,
     templates: List<Template>.new(),
     library: library,
     in_library: false,
@@ -10496,7 +10557,7 @@ fn main() {
   for node in 0..file.nodes.len() {
     if file.nodes.at(node).tag != "Method" { continue }
     let name = ast.name_at(file.nodes, node, 1)
-    if name == "clone" || name == "new" || name == "get" { continue }
+    if name == "clone" || name == "new" || name == "get" || name == "into_raw" { continue }
     let receiver = ast.child(file.nodes, node, 0)
     if l.checked.expressions.at(receiver).starts_with("Shared<") { l.forwarded.push(receiver) }
   }

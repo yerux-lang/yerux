@@ -266,6 +266,30 @@ impl<T> Shared<T> {
         __atomic_fetch_add(address, 1)
         return Shared<T> { cell: Box<SharedCell<T>>.from_runtime_word(address) }
     }
+
+    // What a library keeps for a callback: one more reference to the value, as a pointer. `unsafe`: the compiler
+    // cannot check what comes back.
+    fn into_raw(view self) -> Ptr<UInt8> {
+        let address = __box_address(self.cell)
+        unsafe {
+            __atomic_fetch_add(address, 1)
+            return Ptr<UInt8>.from_addr(address)
+        }
+    }
+
+    // A reference of its own to the value behind a pointer of `into_raw`, which keeps its reference.
+    fn from_raw(raw: Ptr<UInt8>) -> Shared<T> {
+        unsafe {
+            let address = raw.addr()
+            __atomic_fetch_add(address, 1)
+            return Shared<T> { cell: Box<SharedCell<T>>.from_runtime_word(address) }
+        }
+    }
+
+    // Gives back the reference that `into_raw` took: the pointer is not to be used again.
+    fn release_raw(raw: Ptr<UInt8>) {
+        unsafe { let released = Shared<T> { cell: Box<SharedCell<T>>.from_runtime_word(raw.addr()) } }
+    }
 }
 
 struct Locked<T> {

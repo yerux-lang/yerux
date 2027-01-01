@@ -9,6 +9,10 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   `lower: unsupported`. A const of another aggregate (tuple, struct, enum, `[String; N]`) is now an error where it
   is declared, and so is writing to a const or lending it as `mut` (assigning to a number const crashed the
   compiler).
+- **Callbacks** (experimental): `extern "C" fn` with a body is a function a library can call, on Linux x86-64 and
+  AArch64 and on macOS; its name, under `unsafe`, is the address to hand over. It runs on the calling thread, on a
+  worker or on a thread the library started, and `Shared<T>` reaches it as a pointer with `into_raw`, `from_raw` and
+  `release_raw` ([DESIGN-CALLBACKS](docs/DESIGN-CALLBACKS.md)). Windows refuses it.
 - An `extern` function can name the symbol it calls, `fn send(to: Ptr<UInt8>) = "objc_msgSend"`, so one symbol of a
   library can be declared with more than one signature ([FFI](docs/FFI.md) section 6.2).
 

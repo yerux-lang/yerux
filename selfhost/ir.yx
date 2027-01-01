@@ -103,6 +103,9 @@ pub struct Function {
   params: Int,
   registers: Int,
   lib: Bool,
+  // a function the system can call: one class for each parameter (`i` integer, `f` float), `:` and the class of the
+  // result (`v` when there is none). Empty for any other function; printed as a `  callback` line
+  callback: String,
   ranges: List<Range>,
   slots: List<Int>,
   blocks: List<Block>,
@@ -142,6 +145,7 @@ fn function() -> Function {
     params: 0,
     registers: 0,
     lib: false,
+    callback: String.new(),
     ranges: List<Range>.new(),
     slots: List<Int>.new(),
     blocks: List<Block>.new(),
@@ -305,6 +309,7 @@ pub fn dump(p: view Program, full: Bool) -> String {
     let f = p.functions.at(index)
     out.push_str("fn f{index} {f.name}({f.params} params, {f.registers} vregs)\n")
     if full && f.lib { out.push_str("  lib\n") }
+    if full && f.callback.len() > 0 { out.push_str("  callback {f.callback}\n") }
     if full && f.ranges.len() > 0 {
       out.push_str("  ranges:")
       for k in 0..f.ranges.len() {
@@ -693,6 +698,9 @@ pub fn read(source: view String, p: mut Program) -> Int {
         current.blocks.push(move block)
         block = Block { insts: List<Inst>.new(), term: Term.Unreachable }
       }
+    } else if eat(c, "  callback ") {
+      if !open { return row }
+      current.callback = rest(c)
     } else if eat(c, "  lib") {
       if !open { return row }
       current.lib = true

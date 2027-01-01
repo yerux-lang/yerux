@@ -86,6 +86,8 @@ class Asm:
                 word = 0x54000000 | (distance & 0x7FFFF) << 5 | extra
             elif kind == "cbz":
                 word = 0xB4000000 | (distance & 0x7FFFF) << 5 | extra
+            elif kind == "cbnz":
+                word = 0xB5000000 | (distance & 0x7FFFF) << 5 | extra
             elif kind == "adr":
                 offset = distance * 4 & 0x1FFFFF
                 word = 0x10000000 | (offset & 3) << 29 | (offset >> 2) << 5 | extra
@@ -212,7 +214,10 @@ def threads(a, name):
         a.mov(9, 0)  # handle
         a.mov(12, 2)  # start
         a.mov(13, 3)  # argument
+        a.constant(14, 0x800000)  # no attributes: the system's default stack
+        a.to(name + ".sized", "cbz", 1)
         a.ldr(14, 1)  # stack size
+        a.label(name + ".sized")
         a.constant(0, 0)
         a.mov(1, 14)
         a.constant(2, 3)
@@ -232,6 +237,8 @@ def threads(a, name):
         a.constant(0, 0)
         leave(a)
         a.label(name + ".child")
+        a.add(9, 15, 8)  # its own cell for the one key the stand-ins have
+        a.emit(0xD51BD040 | 9)  # msr tpidr_el0, x9
         a.mov(0, 13)
         a.emit(0xD63F0000 | 12 << 5)  # blr x12
         a.constant(0, 0)
@@ -245,6 +252,25 @@ def threads(a, name):
         a.to(name + ".wait", "b")
         a.label(name + ".joined")
         a.constant(0, 0)
+    leave(a)
+
+
+def keys(a, name):
+    """The one thread key of a program with callbacks: a cell for each thread, which tpidr_el0 points at (the main
+    thread has none set and uses one of the scratch area). The destructor is not run."""
+    if name == "_pthread_key_create":
+        a.str(31, 0, 0)
+        a.constant(0, 0)
+    else:
+        a.emit(0xD53BD040 | 9)  # mrs x9, tpidr_el0
+        a.to(name + ".set", "cbnz", 9)
+        a.constant(9, SCRATCH + 8)
+        a.label(name + ".set")
+        if name == "_pthread_getspecific":
+            a.ldr(0, 9)
+        else:
+            a.str(1, 9)
+            a.constant(0, 0)
     leave(a)
 
 
@@ -498,9 +524,12 @@ def stand_ins(imports):
     plain = {"_write": 64, "_read": 63, "_close": 57, "_lseek": 62, "_munmap": 215, "_mprotect": 226,
              "_nanosleep": 101, "_fsync": 82, "_ftruncate": 46, "_chdir": 49, "_getpid": 172,
              "_setsid": 157, "_umask": 166}
-    for name in imports:
+    # a program may declare a symbol the runtime imports too: one stand-in serves both slots
+    for name in dict.fromkeys(imports):
         a.label(name)
-        if name.startswith("_pthread_"):
+        if name in ("_pthread_key_create", "_pthread_getspecific", "_pthread_setspecific"):
+            keys(a, name)
+        elif name.startswith("_pthread_"):
             threads(a, name)
         elif name in ("_sigaltstack", "_sigaction"):
             guards(a, name)

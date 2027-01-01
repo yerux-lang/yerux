@@ -1,6 +1,6 @@
 # Callbacks: Yerux functions the system can call
 
-Status: design. Section "Phases" says what the compiler does.
+Status: phase 1 is implemented (see "Phases"); experimental.
 
 A library of the system often calls the program back: a comparison to sort with, the body of a thread it starts, the
 methods of a macOS view or delegate (resize, menus, input methods), the lifecycle of an Android activity. Yerux could
@@ -16,9 +16,11 @@ extern "C" {
 }
 
 extern "C" fn ascending(a: Ptr<Int>, b: Ptr<Int>) -> Int32 {
-  let x = unsafe { a.read() }
-  let y = unsafe { b.read() }
-  return if x < y { -1 } else if x > y { 1 } else { 0 }
+  unsafe {
+    let x = a.read()
+    let y = b.read()
+    return if x < y { -1 } else if x > y { 1 } else { 0 }
+  }
 }
 
 // inside a function, with `values` a Ptr<Int> to `count` numbers:
@@ -39,9 +41,11 @@ A callback reaches the program's data through a pointer the program gave the lib
 instance variable or associated object of a macOS object). `Shared<T>` becomes that pointer:
 
 ```yerux
-let raw = unsafe { state.into_raw() }                       // one more reference, as a Ptr<UInt8>
-let state = unsafe { Shared<Locked<State>>.from_raw(raw) }  // in the callback: a Shared of its own
-unsafe { Shared<Locked<State>>.release_raw(raw) }           // when the library will not call again
+unsafe {
+  let raw = state.into_raw()                       // one more reference, as a Ptr<UInt8>
+  let own = Shared<Locked<State>>.from_raw(raw)    // in the callback: a Shared of its own
+  Shared<Locked<State>>.release_raw(raw)           // when the library will not call again
+}
 ```
 
 The compiler cannot check that the type in `from_raw` is the one of `into_raw`: that is what `unsafe` says. A `Locked`
@@ -82,6 +86,9 @@ handler stack of the runtime.
 Linux x86-64 and AArch64 (with glibc), macOS arm64 and x86-64. Windows and the Android library refuse a program with
 callbacks and say so.
 
+What has run: Linux x86-64; AArch64 under QEMU; macOS arm64 under the stand-ins of `tests/macho_run.py`, for threads
+(they have no `qsort`). The macOS x86-64 code is only known to build: the CI job on a Mac is its first run.
+
 Android: the entry of an application (`ANativeActivity_onCreate`) is a callback with a fixed signature, and the
 lifecycle functions it registers are ordinary callbacks. The shared library output is separate work
 ([DESIGN-ANDROID](DESIGN-ANDROID.md)). What it needs from here once it can import functions: the same entry sequence,
@@ -89,8 +96,9 @@ and process set up (heap, arguments) done once by the first entry. bionic has th
 
 ## Phases
 
-1. Linux x86-64 and AArch64, macOS: the surface above and `Shared` as a pointer. Tested with `qsort` (same thread) and
-   `pthread_create` (a thread Yerux did not start).
+1. Done. Linux x86-64 and AArch64, macOS: the surface above and `Shared` as a pointer. `tests/ffi_callback.yx`
+   (`qsort`: same thread, reentrant, in a worker; `pthread_create`) and `tests/ffi_callback_threads.yx` (threads Yerux
+   did not start, shared state).
 2. Windows (window procedures) and the Android library.
 3. Results of several floats: macOS input methods answer a rectangle (four `Float` in registers on arm64, through a
    hidden pointer on x86-64). Proposed: `-> (Float, Float, Float, Float)` on a callback. Structures passed by value as

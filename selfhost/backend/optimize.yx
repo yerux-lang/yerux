@@ -673,7 +673,7 @@ fn pruned_copy(f: view ir.Function) -> ir.Function {
   var ranges = List<ir.Range>.new()
   for r in f.ranges { ranges.push(ir.Range { register: r.register, low: r.low, high: r.high }) }
   var result = ir.Function {
-    name: String.from(f.name), params: f.params, registers: f.registers, lib: f.lib,
+    name: String.from(f.name), params: f.params, registers: f.registers, lib: f.lib, callback: String.from(f.callback),
     ranges: move ranges, slots: copy_list(f.slots), blocks: move blocks,
   }
   prune(result)

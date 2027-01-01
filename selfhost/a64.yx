@@ -42,6 +42,10 @@ const HEADERS: Int = 176 // 64-byte ELF header and two 56-byte program headers
 const DYNAMIC_HEADERS: Int = 352 // five program headers and 8-byte code alignment
 const ELF_PAGE: Int = 65536
 const GOT: Int = 131072 // after globals and the main thread context
+// the key of the thread library that holds the context of each thread, in a program with callbacks
+const CALLBACK_KEY: Int = THREAD_CONTEXT + 1024
+// what the runtime keeps of a thread it did not start: one page of cells, as the main thread's
+const CALLBACK_CONTEXT: Int = 4096
 
 // `global`: macOS only, an offset from the emitter's data segment, which is not at a fixed address there
 struct Address { instruction: Int, reg: Int, offset: Int, code: Bool, global: Bool }
@@ -81,6 +85,15 @@ struct Asm {
   heap_unlock: Int,
   threaded: Bool,
   pthreads: Int,
+  // a program that gives out the address of a callback: the imports of pthread_key_create, pthread_getspecific and
+  // pthread_setspecific (else -1), the entry of each callback (-1 for another function), and the routines that give a
+  // thread the library started its context and take it back
+  key_create: Int,
+  key_get: Int,
+  key_set: Int,
+  thunks: List<Int>,
+  attach: Int,
+  detach: Int,
   // --macos: position independent code over libSystem (backend/macho.yx)
   macos: Bool,
   // whether the function being emitted belongs to the library
@@ -933,6 +946,156 @@ fn thread_unmap(code: mut List<Int>, mapping: Int) {
   svc(code, 215)
 }
 
+// str/ldr of the d register `reg` at word `slot` of the stack
+fn store_float(code: mut List<Int>, reg: Int, slot: Int) { code.push(0xfd0003e0 + slot * 1024 + reg) }
+fn load_float(code: mut List<Int>, reg: Int, slot: Int) { code.push(0xfd4003e0 + slot * 1024 + reg) }
+
+// ---------- callbacks ----------
+
+// call the extern of number `n`, from the runtime
+fn call_library(a: mut Asm, n: Int) {
+  if !a.macos {
+    call_import(a.code, n)
+    return
+  }
+  a.addresses.push(Address { instruction: a.code.len(), reg: 16, offset: macho.extern_slot(n), code: false, global: true })
+  a.code.push(0)
+  a.code.push(0)
+  load_from(a.code, 16, 16, 0)
+  a.code.push(0xd63f0200) // blr x16
+}
+
+// reg = the key of the threads' contexts
+fn load_key(a: mut Asm, reg: Int) {
+  data_address(a, reg, CALLBACK_KEY)
+  load_from(a.code, reg, reg, 0)
+}
+
+// At the start of the program: the key, and the main thread's context, which x19 points at.
+fn callback_setup(a: mut Asm) {
+  data_address(a, 0, CALLBACK_KEY)
+  reserve_address(a, 1, a.detach, true)
+  call_library(a, a.key_create)
+  load_key(a, 0)
+  mov(a.code, 1, 19)
+  call_library(a, a.key_set)
+}
+
+// register the context in x19 for this thread, or take it back
+fn register_thread(a: mut Asm, present: Bool) {
+  if a.key_set < 0 { return }
+  load_key(a, 0)
+  if present { mov(a.code, 1, 19) } else { a.code.push(movz(1, 0)) }
+  call_library(a, a.key_set)
+}
+
+fn callback_routines(a: mut Asm) {
+  let failed = label(a)
+  // attach() -> x0, the context of a thread that had none
+  bind(a, a.attach)
+  adjust_stack(a.code, 32, 0xd10003ff)
+  store(a.code, 30, 0)
+  constant(a.code, 1, CALLBACK_CONTEXT)
+  heap_map(a.code)
+  compare_zero(a.code, 0)
+  jump_if(a, 11, failed)
+  store(a.code, 0, 1)
+  mov(a.code, 1, 0)
+  load_key(a, 0)
+  call_library(a, a.key_set)
+  load(a.code, 0, 1)
+  load(a.code, 30, 0)
+  adjust_stack(a.code, 32, 0x910003ff)
+  a.code.push(0xd65f03c0) // ret
+  bind(a, failed)
+  let text = String.from("panic: could not set up a thread for a callback\n")
+  let message = data_string(a, text)
+  address(a, 1, message)
+  constant(a.code, 2, text.len())
+  write_raw(a, 2)
+  emit_exit(a.code, 101)
+
+  // The destructor of the key, for a thread the library started, which is ending: x0 = its context
+  bind(a, a.detach)
+  constant(a.code, 1, CALLBACK_CONTEXT)
+  svc(a.code, 215) // munmap
+  a.code.push(0xd65f03c0) // ret
+}
+
+// What the library calls for `extern "C" fn`. It keeps the registers the AAPCS says it keeps (x19 to x30, d8 to d15),
+// finds the context of the thread for x19, and calls the function with the arguments in the order it takes them, all
+// in the integer registers. A thread that could recover from a panic cannot while the callback runs: the library's
+// frames cannot be unwound. x18, which the system reserves on macOS, is not touched.
+fn callback_entry(a: mut Asm, index: Int, classes: view String) {
+  bind(a, a.thunks.at(index))
+  // words: x19..x30 at 0, d8..d15 at 12, x0..x7 at 20, d0..d7 at 28, the result at 36, the context's cells at 37
+  adjust_stack(a.code, 336, 0xd10003ff)
+  for i in 0..12 { store(a.code, 19 + i, i) }
+  for i in 0..8 {
+    store_float(a.code, 8 + i, 12 + i)
+    store(a.code, i, 20 + i)
+    store_float(a.code, i, 28 + i)
+  }
+  let known = label(a)
+  load_key(a, 0)
+  call_library(a, a.key_get)
+  compare_zero(a.code, 0)
+  jump_if(a, 1, known)
+  call(a, a.attach)
+  bind(a, known)
+  mov(a.code, 19, 0)
+  let cells = [THREAD_RECOVERY, THREAD_CLEANUPS, CALLER_LINE, CALLER_LENGTH]
+  for i in 0..4 {
+    load_from(a.code, 9, 19, cells.at(i))
+    store(a.code, 9, 37 + i)
+  }
+  store_at(a.code, 31, 19, THREAD_RECOVERY)
+  store_at(a.code, 31, 19, THREAD_CLEANUPS)
+  var integers = 0
+  var floats = 0
+  var k = 0
+  while classes.byte(k) != 58 {
+    if classes.byte(k) == 102 {
+      load(a.code, k, 28 + floats)
+      floats = floats + 1
+    } else {
+      load(a.code, k, 20 + integers)
+      integers = integers + 1
+    }
+    k = k + 1
+  }
+  call(a, a.functions.at(index))
+  store(a.code, 0, 36)
+  for i in 0..4 {
+    load(a.code, 9, 37 + i)
+    store_at(a.code, 9, 19, cells.at(i))
+  }
+  load(a.code, 0, 36)
+  if classes.byte(k + 1) == 102 { a.code.push(0x9e670000) } // fmov d0, x0
+  for i in 0..8 { load_float(a.code, 8 + i, 12 + i) }
+  for i in 0..12 { load(a.code, 19 + i, i) }
+  adjust_stack(a.code, 336, 0x910003ff)
+  a.code.push(0xd65f03c0) // ret
+}
+
+fn extern_named(p: view ir.Program, name: view String) -> Int {
+  var found = -1
+  for i in 0..p.externs.len() {
+    if p.externs.at(i) == name { found = i }
+  }
+  return found
+}
+
+// whether a reachable function is a callback whose address the program gives out (lowering then imports the keys)
+fn has_callbacks(p: view ir.Program, reached: view List<Bool>) -> Bool {
+  if extern_named(p, String.from("pthread_key_create")) < 0 || extern_named(p, String.from("pthread_getspecific")) < 0 ||
+    extern_named(p, String.from("pthread_setspecific")) < 0 { return false }
+  for i in 0..p.functions.len() {
+    if reached.at(i) && p.functions.at(i).callback.len() > 0 { return true }
+  }
+  return false
+}
+
 fn save_c_frame(code: mut List<Int>) {
   adjust_stack(code, 32, 0xd10003ff)
   store(code, 19, 0)
@@ -1027,6 +1190,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
     mov(a.code, 19, 9)
   }
   if !a.macos { guard_thread(a) }
+  register_thread(a, true)
   load_from(a.code, 16, 19, THREAD_CODE)
   load_from(a.code, 0, 19, THREAD_ENV)
   a.code.push(0xd63f0200) // blr x16
@@ -1066,6 +1230,7 @@ fn runtime_threads(a: mut Asm, p: view ir.Program) {
   a.code.push(movz(1, 0)) // no worklist
   a.code.push(0xd63f0200) // blr x16
   bind(a, worker_exit)
+  register_thread(a, false)
   if pthreads { return_to_c(a.code) }
   else {
     a.code.push(0xd5033bbf) // dmb ish before the kernel clears TID
@@ -1903,7 +2068,9 @@ fn instruction(a: mut Asm, i: view ir.Inst, p: view ir.Program, loc: Int, slots:
       else { ir_extern_call(a, i, p) }
     }
     FnAddr => {
-      reserve_address(a, 0, function_label(a, i.n), true)
+      var target = function_label(a, i.n)
+      if a.thunks.at(i.n) >= 0 { target = a.thunks.at(i.n) }
+      reserve_address(a, 0, target, true)
       store(a.code, 0, i.d)
     }
     VTable => {
@@ -2197,10 +2364,12 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   // on macOS every executable is bound by the system loader: the Linux dynamic image is not involved
   let dynamic = p.externs.len() > 0 && !macos
   let headers = if dynamic { DYNAMIC_HEADERS } else { HEADERS }
-  let threaded = has_workers(p)
+  let reached = reachable(p)
+  // a callback may arrive on any thread: the program is built as one with threads
+  let callbacks = has_callbacks(p, reached)
+  let threaded = has_workers(p) || callbacks
   let pthreads = if dynamic && threaded { p.externs.len() } else { -1 }
   if p.functions.at(p.main).params != 0 { unsupported("main with parameters") }
-  let reached = reachable(p)
   var a = Asm {
     code: List<Int>.new(), data: List<UInt8>.new(), addresses: List<Address>.new(),
     jumps: List<Jump>.new(), texts: List<Int>.new(), vtables: List<Int>.new(), labels: List<Int>.new(),
@@ -2208,8 +2377,11 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     allocate: -1, reallocate: -1, free: -1, memcpy: -1,
     thread_start: -1, thread_wait: -1, thread_recover: -1, thread_double_panic: -1,
     print_lock: -1, print_unlock: -1, heap_lock: -1, heap_unlock: -1,
-    threaded: threaded, pthreads: pthreads, sink: -1,
-    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false, spawns: may_spawn(p, reached), quiet: false,
+    threaded: threaded, pthreads: pthreads, sink: -1, thunks: List<Int>.new(), attach: -1, detach: -1,
+    key_create: if callbacks { extern_named(p, String.from("pthread_key_create")) } else { -1 },
+    key_get: if callbacks { extern_named(p, String.from("pthread_getspecific")) } else { -1 },
+    key_set: if callbacks { extern_named(p, String.from("pthread_setspecific")) } else { -1 },
+    debug: debug && !dynamic, debug_funcs: List<dwarf.Function>.new(), macos: macos, lib: false, spawns: may_spawn(p, reached) || callbacks, quiet: false,
   }
   if catches_panics(p) { a.sink = label(a) }
   a.data.push(10.to_uint8()) // newline
@@ -2222,6 +2394,12 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
     }
   }
   for _i in 0..p.functions.len() { a.functions.push(label(a)) }
+  for i in 0..p.functions.len() {
+    let entry = callbacks && reached.at(i) && p.functions.at(i).callback.len() > 0
+    a.thunks.push(if entry { label(a) } else { -1 })
+  }
+  a.attach = label(a)
+  a.detach = label(a)
   a.print_int = label(a)
   a.print_bool = label(a)
   a.allocate = label(a)
@@ -2267,6 +2445,7 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   data_address(a, 19, THREAD_CONTEXT)
   let handler = if macos { -1 } else { label(a) }
   if !macos { guard_stack(a, handler) }
+  if callbacks { callback_setup(a) }
   call(a, a.functions.at(p.main))
   if pthreads >= 0 {
     if stage_stack {
@@ -2286,6 +2465,12 @@ fn generate(p: view ir.Program, stage_stack: Bool, debug: Bool, macos: Bool, nam
   if !macos { a.lib = false }
   runtime_threads(a, p)
   if !macos { stack_handler(a, handler) }
+  if callbacks {
+    callback_routines(a)
+    for i in 0..p.functions.len() {
+      if a.thunks.at(i) >= 0 { callback_entry(a, i, p.functions.at(i).callback) }
+    }
+  }
   if a.sink >= 0 { emit_sink(a) }
   if a.threaded {
     runtime_lock(a, a.print_lock, a.print_unlock, PRINT_LOCK)

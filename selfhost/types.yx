@@ -2863,6 +2863,12 @@ fn unknown_builtin_function(types: mut Types, tree: view List<ast.AstNode>, owne
 fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
     name: view String, args: Int, receiver: Int, hint: view String) -> String {
   if receiver < 0 && !types.trusted && unknown_builtin_function(types, tree, owner, name, args) { return unknown() }
+  // a Shared as the pointer a library keeps for a callback: nothing checks what comes back
+  if !types.trusted && type_terms.base(owner).eq("Shared") && listed("into_raw from_raw release_raw", name) &&
+      !inside_unsafe(tree, args) {
+    issue(types, "Shared.{name} requires an unsafe block")
+    note(types, "why: the compiler cannot check what a pointer holds when it comes back from a library")
+  }
   if receiver >= 0 && (name == "at" || name == "get" || name == "set" || name == "swap") &&
       type_terms.base(owner).eq("Array") {
     check_const_indexes(types, tree, owner, name, args)
@@ -3388,7 +3394,7 @@ fn member(types: mut Types, tree: view List<ast.AstNode>, owner: view String,
         return call_args(types, tree, args, name, lock_fn, "?", -1)
       }
     }
-    if family == "Shared" && name != "clone" && name != "new" {
+    if family == "Shared" && name != "clone" && name != "new" && name != "into_raw" {
       let held = type_terms.first_argument(owner)
       return member(types, tree, held, name, args, receiver, hint)
     }
@@ -5545,6 +5551,15 @@ fn infer_expr(types: mut Types, tree: view List<ast.AstNode>, index: Int, hint: 
     }
     let sig = signature_index(types, n, false)
     if sig >= 0 {
+      let declared = types.signatures.at(sig).node
+      if tag == "Var" && declared >= 0 && ast.is_callback(tree, declared) {
+        // its address, for a library to call
+        if !inside_unsafe(tree, index) {
+          issue(types, "the address of callback '{n}' requires an unsafe block")
+          note(types, "why: the compiler cannot check that whoever receives it calls it with that signature")
+        }
+        return String.from("Ptr<UInt8>")
+      }
       // as a value it could be called anywhere
       if raw_helper(n) || n == "__lock_word" { require_unsafe_intrinsic(types, tree, index, n) }
       if tag == "Var" && types.signatures.at(sig).generics.len() > 0 && !types.trusted && !n.contains("__") {
@@ -9073,7 +9088,7 @@ fn walk_calls(types: view Types, tree: view List<ast.AstNode>, writes: view Writ
     } else if types.expressions.at(receiver) != "?" {
       var ty = String.from(types.expressions.at(receiver))
       let family = type_terms.base(ty)
-      if family == "Shared" && name != "clone" && name != "get" { ty = type_terms.first_argument(ty) }
+      if family == "Shared" && name != "clone" && name != "get" && name != "into_raw" { ty = type_terms.first_argument(ty) }
       var erased = type_terms.dyn_trait(ty)
       let outer = type_terms.base(ty)
       if outer == "Box" {
@@ -9547,6 +9562,30 @@ fn check_extern(types: mut Types, signature: Int) {
   if !c_compatible(result) { issue_once(types, "extern function '{name}' has a return type that is not supported by the foreign ABI yet") }
 }
 
+// `extern "C" fn`: the system calls it, so it takes and gives plain machine values
+fn check_callback(types: mut Types, tree: view List<ast.AstNode>, decl: Int, signature: Int) {
+  point(types, tree, decl)
+  let name = ast.decoded_name(tree, decl + 1)
+  var bad = types.signatures.at(signature).generics.len() > 0
+  for arg in types.signatures.at(signature).args {
+    if arg.mode != "Own" || !callback_value(arg.ty) { bad = true }
+  }
+  let result = String.from(types.signatures.at(signature).result)
+  if result != "nothing" && !callback_value(result) { bad = true }
+  if bad {
+    issue(types, "callback '{name}' takes and returns only plain machine values")
+    note(types, "supported types are Int, the sized integers, Bool, Char, Float, Float32 and Ptr<T>, without `view`, `mut` or generic parameters")
+  }
+  if types.signatures.at(signature).args.len() > 8 {
+    issue(types, "callback '{name}' has more than 8 parameters")
+  }
+}
+
+fn callback_value(ty: view String) -> Bool {
+  return ty == "?" || ty == "Bool" || ty == "Char" || (integer(ty) && !ty.starts_with("Int<")) || floating(ty) ||
+    ty.starts_with("Ptr<")
+}
+
 fn check_link(types: mut Types, tree: view List<ast.AstNode>, decl: Int) {
   // an empty name leaves the node without a child
   var library = String.new()
@@ -9771,8 +9810,10 @@ fn check_program(tree: view List<ast.AstNode>, bindings: view locals.Locals, ver
         }
         written.push(move name)
       }
+      let signature = types.signatures.len()
       functions.push(declare_function(types, tree, decl, String.new(), -1))
       types.comptime_functions.push(decl)
+      if ast.is_callback(tree, decl) { check_callback(types, tree, decl, signature) }
       if ast.name_at(tree, decl, 0).eq("main") && !library_decl(tree, decl, String.new(), library, source_lines) {
         check_main(types, tree, decl)
       }

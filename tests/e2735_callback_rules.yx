@@ -1,0 +1,14 @@
+// mode: check-error
+// What `extern "C" fn` may take, and where its address may be used.
+extern "C" fn owned(s: String) -> Int { return s.len() }
+
+extern "C" fn many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int) { }
+
+extern "C" fn fine(a: Int) -> Int { return a }
+
+fn main() {
+  print(fine(1))
+  let address = fine
+  let state = Shared.new(1)
+  let raw = state.into_raw()
+}

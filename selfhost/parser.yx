@@ -1687,6 +1687,12 @@ fn function(p: mut Parser, body: Bool, method: Bool, external: Bool) -> String {
   return positioned(p, move made, named)
 }
 
+// `Fn(..)` with the mark of a callback after its body, before its position
+fn with_callback_mark(made: String) -> String {
+  if !made.ends_with(")") { return move made }
+  return "{made.slice(0, made.len() - 1)},Callback)"
+}
+
 fn symbol_name(p: mut Parser) -> String {
   if !kind(p, "Str") || p.tokens.at(p.i).value.is_empty() {
     let _first = fail(p, "expected the name of a symbol, a string, after `=`")
@@ -1854,7 +1860,13 @@ fn item(p: mut Parser) -> String {
       let _first = fail_at(p, p.i - 1, "only `extern \"C\"` is supported")
     }
     let abi = str_value(p)
-    out = node2("Extern", abi, functions(p, false, false, true))
+    if kw(p, "fn") {
+      // `extern "C" fn`: a function with a body that the system can call, marked by a last child
+      let made = function(p, true, false, false)
+      out = with_callback_mark(move made)
+    } else {
+      out = node2("Extern", abi, functions(p, false, false, true))
+    }
   } else if eat_kw(p, "const") {
     let named = p.i
     let n = ident(p)

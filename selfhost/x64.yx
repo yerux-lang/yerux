@@ -6,8 +6,8 @@
 //
 // Each instruction loads its operands into rax / rcx / rdx from the registers and stack words x64alloc.yx assigned.
 // Functions follow the System V convention, so native could call them.
-// --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. The language has no
-// callbacks from native yet.
+// --debug-alloc counts blocks, reports a double free and prints the counts when `main` returns. `extern "C" fn` has an
+// entry of its own for the library that calls it (docs/DESIGN-CALLBACKS.md).
 import std.env
 import std.fs
 import std.io
@@ -58,6 +58,8 @@ const STACK_CELL: Int = 48
 const SINK_CELL: Int = LIBC_TLS + 8
 const SINK_CELL_WINDOWS: Int = 64
 const SINK_BYTES: Int = 4080
+// the key of the thread library that holds the context of each thread, in a program with callbacks
+const CALLBACK_KEY: Int = MAIN_TLS + SINK_CELL + 16
 // such a thread keeps only its block (the native library gives it the stack)
 const BLOCK: Int = 4096
 // a thread's mapping: control block, guard page, 2 MiB of stack and, at the top, the 64 KiB stack of its overflow handler
@@ -693,6 +695,15 @@ struct Runtime {
   spawns: Bool,
   // the import of pthread_create (pthread_join follows) when the threads are the native library's, else -1
   pthreads: Int,
+  // a program that gives out the address of a callback: the imports of pthread_key_create, pthread_getspecific and
+  // pthread_setspecific (else -1), the entry of each callback (-1 for another function), and the routines that give a
+  // thread the library started its context and take it back
+  key_create: Int,
+  key_get: Int,
+  key_set: Int,
+  thunks: List<Int>,
+  attach: Int,
+  detach: Int,
   funcs: List<Int>,
   vtables: List<Int>,
   texts: List<Int>,
@@ -3975,6 +3986,11 @@ fn emit_pthreads(a: mut Asm, rt: view Runtime) {
   imm32(a, TLS + LIBC_TLS)
   op(a, "48 89 a3")
   imm32(a, TLS + STACK_CELL)
+  if rt.key_set >= 0 {
+    load_key(a)
+    op(a, "48 8d 73 20")
+    call_import(a, rt.key_set)
+  }
   op(a, "48 8d 73 20")
   set_thread_pointer(a)
   op(a, "31 ed")
@@ -4022,6 +4038,11 @@ fn emit_pthreads(a: mut Asm, rt: view Runtime) {
   set_thread_pointer(a)
   op(a, "49 8b a4 24")
   imm32(a, TLS + STACK_CELL)
+  if rt.key_set >= 0 {
+    load_key(a)
+    op(a, "31 f6")
+    call_import(a, rt.key_set)
+  }
   op(a, "48 83 c4 08 31 c0 5d 41 5f 41 5e 41 5d 41 5c 5b c3")
 
   // join(rdi control block) -> result
@@ -4037,6 +4058,168 @@ fn emit_pthreads(a: mut Asm, rt: view Runtime) {
   op(a, "48 89 ec 4c 8b 43 18 48 89 df be")
   imm32(a, BLOCK)
   op(a, "b8 0b 00 00 00 0f 05 4c 89 c0 5d 41 5c 5b c3")
+}
+
+// ---------- callbacks ----------
+
+// mov rdi, [CALLBACK_KEY]
+fn load_key(a: mut Asm) {
+  op(a, "48 8b 3c 25")
+  imm32(a, CALLBACK_KEY)
+}
+
+// At the start of the program, with the library's thread pointer: the key, and the main thread's context.
+fn callback_setup(a: mut Asm, rt: view Runtime) {
+  // and rsp, -16
+  op(a, "48 83 e4 f0")
+  address_of(a, RSI, rt.detach)
+  op(a, "bf")
+  imm32(a, CALLBACK_KEY)
+  call_import(a, rt.key_create)
+  load_key(a)
+  op(a, "be")
+  imm32(a, MAIN_TLS)
+  call_import(a, rt.key_set)
+}
+
+fn callback_routines(a: mut Asm, rt: view Runtime) {
+  let failure = label(a)
+  // attach() -> the cells of a thread that had none, called with the stack as after one push
+  bind(a, rt.attach)
+  op(a, "41 54 be")
+  imm32(a, BLOCK)
+  map_pages(a)
+  op(a, "48 85 c0")
+  jcc(a, 8, failure)
+  // r12 = rax + TLS; [r12] = r12
+  op(a, "49 89 c4 49 83 c4 20 4d 89 24 24")
+  load_key(a)
+  op(a, "4c 89 e6")
+  call_import(a, rt.key_set)
+  op(a, "4c 89 e0 41 5c c3")
+  bind(a, failure)
+  write_fatal(a, "panic: could not set up a thread for a callback\n")
+  exit_with(a, 101)
+
+  // The destructor of the key, for a thread the library started, which is ending: rdi = its cells
+  bind(a, rt.detach)
+  op(a, "53 48 89 fb")
+  lock(a, HEAP_LOCK)
+  for k in 0..17 {
+    let empty = label(a)
+    word_at(a, 139, RAX, 3, CACHE + 8 * k)
+    op(a, "48 85 c0")
+    jcc(a, 4, empty)
+    op(a, "48 8b 0c 25")
+    imm32(a, FREE_LISTS + 8 * k)
+    op(a, "48 89 08 48 89 04 25")
+    imm32(a, FREE_LISTS + 8 * k)
+    bind(a, empty)
+  }
+  unlock(a, HEAP_LOCK)
+  // munmap(rbx - TLS, BLOCK)
+  op(a, "48 8d 7b e0 be")
+  imm32(a, BLOCK)
+  op(a, "b8 0b 00 00 00 0f 05 5b c3")
+}
+
+// What the library calls for `extern "C" fn`. It keeps the registers the System V convention says it keeps, finds the
+// context of the thread, turns the thread pointer to it (`fs` on Linux, `r15` on macOS), and calls the function with the arguments in the order it
+// takes them: all as integers, six in registers, the rest on the stack. A thread that could recover from a panic cannot
+// while the callback runs: the library's frames cannot be unwound.
+fn callback_entry(a: mut Asm, rt: view Runtime, index: Int, classes: view String) {
+  bind(a, rt.thunks.at(index))
+  // push rbp; mov rbp, rsp; push rbx, r12 to r15; sub rsp, 200: the stack is aligned to 16 again
+  op(a, "55 48 89 e5 53 41 54 41 55 41 56 41 57 48 81 ec c8 00 00 00")
+  // from rbp: integer arguments at -48.., float arguments at -96.., the library's thread pointer at -160, what the
+  // context held at -168..-192, the result at -200
+  for k in 0..6 { word_at(a, 137, argument_register(k), 5, -48 - 8 * k) }
+  for k in 0..8 {
+    // movq [rbp + d], xmmK
+    op(a, "66 0f d6")
+    byte(a, 133 + 8 * k)
+    imm32(a, -96 - 8 * k)
+  }
+  if !a.macos {
+    // mov rax, fs:[0]
+    op(a, "64 48 8b 04 25 00 00 00 00")
+    word_at(a, 137, RAX, 5, -160)
+  }
+  let known = label(a)
+  load_key(a)
+  call_import(a, rt.key_get)
+  op(a, "48 85 c0")
+  jcc(a, 5, known)
+  call(a, rt.attach)
+  bind(a, known)
+  if a.macos {
+    // mov r15, rax
+    op(a, "49 89 c7")
+  } else {
+    // mov r12, rax; the library's pointer goes to its cell, for the calls the callback makes
+    op(a, "49 89 c4")
+    word_at(a, 139, RAX, 5, -160)
+    word_at(a, 137, RAX, 12, LIBC_TLS)
+    op(a, "4c 89 e6")
+    set_thread_pointer(a)
+  }
+  let cells = [8, 24, 32, 40]
+  for k in 0..4 {
+    load_tls(a, RAX, cells.at(k))
+    word_at(a, 137, RAX, 5, -168 - 8 * k)
+  }
+  op(a, "31 c0")
+  store_tls(a, RAX, 8)
+  store_tls(a, RAX, 24)
+
+  var sources = List<Int>.new()
+  var integers = 0
+  var floats = 0
+  var stacked = 0
+  var k = 0
+  while classes.byte(k) != 58 {
+    let float = classes.byte(k) == 102
+    if float && floats < 8 {
+      sources.push(-96 - 8 * floats)
+      floats = floats + 1
+    } else if !float && integers < 6 {
+      sources.push(-48 - 8 * integers)
+      integers = integers + 1
+    } else {
+      sources.push(16 + 8 * stacked)
+      stacked = stacked + 1
+    }
+    k = k + 1
+  }
+  let count = sources.len()
+  if count > 6 && (count - 6) % 2 == 1 { op(a, "48 83 ec 08") }
+  var last = count - 1
+  while last >= 6 {
+    word_at(a, 139, RAX, 5, sources.at(last))
+    op(a, "50")
+    last = last - 1
+  }
+  var register = 0
+  while register < count && register < 6 {
+    word_at(a, 139, argument_register(register), 5, sources.at(register))
+    register = register + 1
+  }
+  call(a, rt.funcs.at(index))
+
+  word_at(a, 137, RAX, 5, -200)
+  for c in 0..4 {
+    word_at(a, 139, RAX, 5, -168 - 8 * c)
+    store_tls(a, RAX, cells.at(c))
+  }
+  if !a.macos {
+    word_at(a, 139, RSI, 5, -160)
+    set_thread_pointer(a)
+  }
+  word_at(a, 139, RAX, 5, -200)
+  // movq xmm0, rax
+  if classes.byte(k + 1) == 102 { op(a, "66 48 0f 6e c0") }
+  // lea rsp, [rbp - 40]; pop r15 to r12, rbx, rbp; ret
+  op(a, "48 8d 65 d8 41 5f 41 5e 41 5d 41 5c 5b 5d c3")
 }
 
 // The mapping of a thread on macOS: its control block, then the stack of its overflow handler. pthread gives it the
@@ -4086,6 +4269,12 @@ fn emit_macos_threads(a: mut Asm, rt: view Runtime) {
   op(a, "4c 8d 7b 20 48 8d bb")
   imm32(a, BLOCK)
   layer_call(a, macho_layer.THREAD_GUARD)
+  if rt.key_set >= 0 {
+    load_key(a)
+    // mov rsi, r15
+    op(a, "4c 89 fe")
+    call_import(a, rt.key_set)
+  }
   op(a, "31 ed")
   control_block(a)
   op(a, "49 8b 44 24 08 49 8b 7c 24 10")
@@ -4128,6 +4317,11 @@ fn emit_macos_threads(a: mut Asm, rt: view Runtime) {
   control_block(a)
   op(a, "49 8b a4 24")
   imm32(a, TLS + STACK_CELL)
+  if rt.key_set >= 0 {
+    load_key(a)
+    op(a, "31 f6")
+    call_import(a, rt.key_set)
+  }
   op(a, "48 83 c4 08 31 c0 5d 41 5f 41 5e 41 5d 41 5c 5b c3")
 
   // join(rdi control block) -> result
@@ -5089,7 +5283,7 @@ fn instruction(a: mut Asm, p: view ir.Program, rt: view Runtime, f: mut Frame, i
       put(a, i.d, RAX)
     }
     FnAddr => {
-      address_of(a, RAX, rt.funcs.at(i.n))
+      if rt.thunks.at(i.n) >= 0 { address_of(a, RAX, rt.thunks.at(i.n)) } else { address_of(a, RAX, rt.funcs.at(i.n)) }
       put(a, i.d, RAX)
     }
     Mov => {
@@ -6332,14 +6526,34 @@ fn uncalled_externs(p: view ir.Program) -> List<Bool> {
 
 // Linux programs that call libraries and have threads create them with pthread_create: each thread then has the
 // library's own thread-local data. The imports follow those of the program.
+fn extern_named(p: view ir.Program, name: view String) -> Int {
+  var found = -1
+  for i in 0..p.externs.len() {
+    if p.externs.at(i) == name { found = i }
+  }
+  return found
+}
+
+// whether a reachable function is a callback whose address the program gives out (lowering then imports the keys)
+fn has_callbacks(p: view ir.Program, used: view List<Bool>) -> Bool {
+  if extern_named(p, String.from("pthread_key_create")) < 0 || extern_named(p, String.from("pthread_getspecific")) < 0 ||
+    extern_named(p, String.from("pthread_setspecific")) < 0 { return false }
+  for i in 0..p.functions.len() {
+    if used.at(i) && p.functions.at(i).callback.len() > 0 { return true }
+  }
+  return false
+}
+
 fn pthread_import(a: view Asm, p: view ir.Program, used: view List<Bool>) -> Int {
-  if a.windows || a.macos || p.externs.len() == 0 || !has_threads(p, used) { return -1 }
+  if a.windows || a.macos || p.externs.len() == 0 || !(has_threads(p, used) || has_callbacks(p, used)) { return -1 }
   return p.externs.len()
 }
 
 // the code and data of the program; `entry` receives the position of the first instruction
 fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> Int {
   let used = reachable(p)
+  let callbacks = has_callbacks(p, used)
+  if callbacks && a.windows { fail(a, "callbacks (`extern \"C\" fn`) on Windows") }
   var rt = Runtime {
     print_int: label(a),
     error_int: label(a),
@@ -6357,14 +6571,24 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     thread_start: label(a),
     thread_join: label(a),
     recover: label(a),
-    workers: has_threads(p, used),
+    workers: has_threads(p, used) || callbacks,
     spawns: p.externs.len() > 0 || starts_threads(p, used),
     pthreads: pthread_import(a, p, used),
+    key_create: if callbacks { extern_named(p, String.from("pthread_key_create")) } else { -1 },
+    key_get: if callbacks { extern_named(p, String.from("pthread_getspecific")) } else { -1 },
+    key_set: if callbacks { extern_named(p, String.from("pthread_setspecific")) } else { -1 },
+    thunks: List<Int>.new(),
+    attach: label(a),
+    detach: label(a),
     funcs: List<Int>.new(),
     vtables: List<Int>.new(),
     texts: List<Int>.new(),
   }
   for _i in 0..p.functions.len() { rt.funcs.push(label(a)) }
+  for i in 0..p.functions.len() {
+    let entry = callbacks && used.at(i) && p.functions.at(i).callback.len() > 0
+    rt.thunks.push(if entry { label(a) } else { -1 })
+  }
   if catches_panics(p, used) { a.sink = label(a) }
   for _i in 0..p.vtables.len() { rt.vtables.push(label(a)) }
   for i in 0..p.texts.len() {
@@ -6425,6 +6649,7 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     // r15 = the cells of the main thread, whose first word points to itself
     constant(a, 15, MAIN_TLS)
     op(a, "4d 89 3f")
+    if callbacks { callback_setup(a, rt) }
     call(a, rt.funcs.at(p.main))
     if rt.debug { report_heap(a, rt) }
     exit_with(a, 0)
@@ -6437,6 +6662,8 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
     constant(a, RAX, GLOBALS)
     op(a, "48 89 20")
     if stage_stack { map_stage_stack(a) }
+    // while the thread pointer is still the library's
+    if callbacks { callback_setup(a, rt) }
     if rt.workers {
       // arch_prctl(ARCH_SET_FS, main thread block), whose first word points to itself
       // arch_prctl(ARCH_GET_FS, the main block's cell) first: calls into a library switch back to it
@@ -6459,6 +6686,12 @@ fn generate(a: mut Asm, p: view ir.Program, debug: Bool, stage_stack: Bool) -> I
 
   for i in 0..p.functions.len() {
     if used.at(i) { function(a, p, rt, i) }
+  }
+  if callbacks {
+    callback_routines(a, rt)
+    for i in 0..p.functions.len() {
+      if rt.thunks.at(i) >= 0 { callback_entry(a, rt, i, p.functions.at(i).callback) }
+    }
   }
   a.text_size = a.code.len()
   if a.windows {

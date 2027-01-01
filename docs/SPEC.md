@@ -133,7 +133,7 @@ path         = name { "." name }
 
 item         = [ "pub" ] ( fn_decl | struct_decl | enum_decl | trait_decl | impl_decl
                          | const_decl | type_decl )
-             | derive_decl | test_decl | bench_decl | extern_block | link_decl
+             | derive_decl | test_decl | bench_decl | extern_block | callback_decl | link_decl
 
 fn_decl      = "fn" name [ generics ] "(" [ params ] ")" [ "->" type ] block
 params       = param { "," param }
@@ -153,6 +153,7 @@ const_decl   = "const" name [ ":" type ] "=" expr
 type_decl    = "type" name "=" type
 test_decl    = "test" text block
 extern_block = "extern" "C" "{" { "fn" name "(" params [ "," "..." ] ")" [ "->" type ] } "}"
+callback_decl = "extern" "C" fn_decl
 link_decl    = "link" text
 
 block        = "{" { stmt } "}"
@@ -1059,6 +1060,9 @@ listed in section 10.
 
 ### 7.1 Declarations and calls
 
+- `extern "C" fn name(..) -> T { .. }` is a function a library can call. It is not generic, takes at most 8 plain
+  machine values by value and returns one or nothing. Its name as a value is its address, a `Ptr<UInt8>`, inside an
+  `unsafe` block (docs/DESIGN-CALLBACKS.md; tests/ffi_callback.yx, tests/e2735_callback_rules.yx).
 - A call to an `extern` function must be inside an `unsafe` block (tests/e40_ffi_unsafe.yx).
 - Argument and result types are checked against the declaration. A wrong argument count is an
   error (tests/e53_ffi_variadic_plain.yx).

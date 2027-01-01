@@ -87,6 +87,17 @@ pub fn decode(source: String) -> AstReader {
   return move reader
 }
 
+// whether the `Fn` at `node` is `extern "C" fn`, a function the system can call
+pub fn is_callback(tree: view List<AstNode>, node: Int) -> Bool {
+  if tree.at(node).tag != "Fn" { return false }
+  var at = node + 1
+  while at < tree.at(node).end {
+    if tree.at(at).tag == "Callback" { return true }
+    at = tree.at(at).end
+  }
+  return false
+}
+
 struct Edit { at: Int, stop: Int, text: String }
 
 // Trait default methods: a trait method with a body is copied into every `impl Trait for T` that does not
