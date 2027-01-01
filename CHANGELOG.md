@@ -2,7 +2,7 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 3.17.0
 
 - **Android** (experimental): `yerux build --target android-arm64` writes the shared library of an application. It
   exports `ANativeActivity_onCreate`, which runs `main` on a thread of its own; `extern` functions are imports of the
