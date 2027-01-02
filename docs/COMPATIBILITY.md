@@ -75,6 +75,7 @@ Stable entries freeze public names, signatures and documented behavior for the t
 | Part | Level | Notes |
 |---|---|---|
 | `List<T>` core: `new`, `push`, `pop`, `len`, `at`, `get` (Copy), `set`, `remove`, `swap_remove`, `sort` | Stable | tests/edge_list_api.yx, tests/edge_list_bounds.yx |
+| `List<UInt8>.push_raw(from, count)` | Experimental | new; appends bytes read from a `Ptr<UInt8>`, `unsafe`; tests/list_push_raw.yx |
 | `String` core: `new`, `from`, `len`, `push_str`, `push_byte`, `slice`, `split`, `join` | Stable | tests/edge_string_api.yx, tests/edge_string_utf8_boundaries.yx |
 | `Option`, `Result` methods (SPEC 4.1 table) | Stable | tests/edge_option_result.yx |
 | `Map<K, V>`, `Set<T>` | Stable | tests/edge_map_set.yx, tests/std_map_with.yx |

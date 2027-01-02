@@ -209,6 +209,8 @@ m.remove(k) -> Bool                          m.take(k) -> V   (moves the value o
 - Implementation: dense `keys`/`vals`/`hashes` lists plus an open-addressing table of entry numbers (linear probing, load factor <= 3/5, backward-shift deletion, no tombstones). Hash functions are deterministic multiplicative hashes modulo the prime 2^31 - 1 (arithmetic is checked, so nothing may wrap). 1M Int inserts plus 1M lookups take about 0.18 s natively.
 - Not implemented: a `for` loop over map entries and closure-taking methods such as `get_or_insert_with` and `l.sort_by` (for a custom order use `std.sort`).
 
+`List<UInt8>.push_raw(from: Ptr<UInt8>, count: Int)` (Experimental, `unsafe`) appends the `count` bytes at `from`, one element each, making the room once. `count` 0 does nothing, whatever `from` is; a negative `count` panics with `index out of range` and a null `from` with `null pointer dereference`. As with `read`, nothing checks that `count` bytes are there. Other element types do not have it. Tests: `tests/list_push_raw.yx`, `tests/list_push_raw_null.yx`, `tests/list_push_raw_negative.yx`, `tests/e2737_list_push_raw_outside_unsafe.yx`, `tests/e2738_list_push_raw_not_bytes.yx`.
+
 ### String API
 ```
 s.len() s.is_empty() s.char_count()    s.byte(i)  s.eq(x)  s.push_str(x)  s.push_int(n)  s.push_byte(b)  s.push_slice(x, from, to)  s.reserve(n)

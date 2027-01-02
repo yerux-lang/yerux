@@ -4715,7 +4715,7 @@ fn list_call(l: mut Lower, tree: view List<ast.AstNode>, node: Int, held: view S
   var wanted = -1
   if name == "len" || name == "pop" || name == "clear" { wanted = 0 }
   if name == "push" || name == "get" { wanted = 1 }
-  if name == "set" || name == "swap" { wanted = 2 }
+  if name == "set" || name == "swap" || name == "push_raw" { wanted = 2 }
   let arguments = ast.child(tree, node, 2)
   if children(tree, arguments) != wanted { unsupported("the List method {name}") }
   if (name == "push" || name == "set") && owns(l, held) && can_propagate(tree, receiver) {
@@ -4738,6 +4738,14 @@ fn list_call(l: mut Lower, tree: view List<ast.AstNode>, node: Int, held: view S
     list = offset_by(l, where_it_is.base, where_it_is.offset)
   }
   if name == "len" { return load_header(l, list, 8) }
+  if name == "push_raw" {
+    var args = List<Int>.new()
+    args.push(list)
+    args.push(given.at(0))
+    args.push(given.at(1))
+    call_helper(l, "__list_push_raw", -1, args)
+    return register(l)
+  }
   let _size = element_bytes(l, held)
   var scale = 8
   if held == "Bool" { scale = 0 }
@@ -8108,6 +8116,8 @@ fn routine(l: mut Lower, tree: view List<ast.AstNode>, k: Int) -> ir.Function {
     result = character_size(l)
   } else if name == "__list_grow" {
     grow_list(l)
+  } else if name == "__list_push_raw" {
+    push_raw_elements(l)
   } else if name == "__str_eq" {
     result = equal_bytes(l)
   } else if name == "__panic_drop" || name == "__drop_value" {
@@ -8672,6 +8682,83 @@ fn grow_list(l: mut Lower) {
   emit(l, move again)
   store(l, 0, 0, buffer)
   store(l, 0, 16, room)
+}
+
+// __list_push_raw(list, from, n): the `n` bytes at `from` become the last `n` elements of a List<UInt8>. The room is
+// made once, with the block sizes `__list_grow` uses; each byte takes a word.
+fn push_raw_elements(l: mut Lower) {
+  let zero = constant(l, 0)
+  let negative = binary(l, "Lt", 2, zero)
+  let refused = when(l, negative)
+  panic_here(l, "696e646578206f7574206f662072616e6765", 18)
+  end_when(l, refused)
+  let some = binary(l, "Ne", 2, zero)
+  let done = when(l, some)
+  let missing = binary(l, "Eq", 1, zero)
+  let null = when(l, missing)
+  panic_here(l, "6e756c6c20706f696e7465722064657265666572656e6365", 24)
+  end_when(l, null)
+  let length = load_header(l, 0, 8)
+  let capacity = load_header(l, 0, 16)
+  let need = binary(l, "Add", length, 2)
+  let full = binary(l, "Gt", need, capacity)
+  let grown = when(l, full)
+  let wanted = with_constant(l, "Mul", need, 8)
+  let bytes = constant(l, 56)
+  let head = block(l)
+  let inside = block(l)
+  let after = block(l)
+  jump(l, head)
+  l.current = head
+  let short = binary(l, "Lt", bytes, wanted)
+  terminate(l, ir.Term.Branch(short, inside, after))
+  l.current = inside
+  let double = with_constant(l, "Mul", bytes, 2)
+  let next = with_constant(l, "Add", double, 8)
+  copy(l, bytes, next)
+  jump(l, head)
+  l.current = after
+  let old = load_header(l, 0, 0)
+  let buffer = register(l)
+  var again = instruction(ir.Kind.Realloc, buffer, old, bytes, 0)
+  again.c = with_constant(l, "Mul", length, 8)
+  emit(l, move again)
+  store(l, 0, 0, buffer)
+  let room = with_constant(l, "Div", bytes, 8)
+  store(l, 0, 16, room)
+  end_when(l, grown)
+  let start = load_header(l, 0, 0)
+  let to = indexed(l, start, length, 8)
+  let i = register(l)
+  copy(l, i, zero)
+  let loop_head = block(l)
+  let loop_body = block(l)
+  let loop_end = block(l)
+  jump(l, loop_head)
+  l.current = loop_head
+  let more = binary(l, "Lt", i, 2)
+  terminate(l, ir.Term.Branch(more, loop_body, loop_end))
+  l.current = loop_body
+  let source = indexed(l, 1, i, 1)
+  let byte = load_byte(l, source, 0)
+  let cell = indexed(l, to, i, 8)
+  store(l, cell, 0, byte)
+  let following = with_constant(l, "AddU", i, 1)
+  copy(l, i, following)
+  jump(l, loop_head)
+  l.current = loop_end
+  store(l, 0, 8, need)
+  end_when(l, done)
+}
+
+// a panic with the message written in hexadecimal; what follows is reached by no one
+fn panic_here(l: mut Lower, hex: Text, size: Int) {
+  let message = text_hex(l, hex)
+  let start = offset_by(l, message, 8)
+  let length = constant(l, size)
+  emit(l, instruction(ir.Kind.Panic, -1, start, length, 0))
+  terminate(l, ir.Term.Unreachable)
+  l.current = block(l)
 }
 
 // __str_push(string, bytes, n): append, growing to capacities of 2^k - 8 (56 first)

@@ -1,0 +1,20 @@
+// `List<UInt8>.push_raw(from, count)`: appends `count` bytes read from a Ptr<UInt8>, also across growth.
+fn main() {
+  unsafe {
+    let p = Ptr<UInt8>.alloc(300)
+    for i in 0..300 { p.add(i).write((i % 256).to_uint8()) }
+    var a = List<UInt8>.new()
+    a.push_raw(p, 0)
+    a.push_raw(p, 3)
+    a.push(9.to_uint8())
+    a.push_raw(p.add(250), 20)
+    a.push_raw(p, 300)
+    a.push(7.to_uint8())
+    var sum = 0
+    for i in 0..a.len() { sum = sum + a.get(i).to_int() }
+    print(a.len())
+    print(sum)
+    a.push_raw(Ptr<UInt8>.null(), 0)
+    p.free()
+  }
+}

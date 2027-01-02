@@ -2,6 +2,12 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
+## Unreleased
+
+- `List<UInt8>.push_raw(from, count)` (experimental, `unsafe`) appends `count` bytes read from a `Ptr<UInt8>`: the
+  room is made once and there is no check or call per byte. Copying 19 MB this way took 17 ms instead of 87 ms in a
+  WebAssembly module under Node, and 14 ms instead of 28 ms on Linux x86-64.
+
 ## 3.18.0
 
 - On Windows, a timeout of `std.net` (`accept`, `read`, `connect`) no longer ends before the time asked for. Windows
