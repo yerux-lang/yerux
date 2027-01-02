@@ -29,6 +29,7 @@ try {
     $found = (Get-Command yerux).Source
     if ((Split-Path $found) -ne (Get-Item $install).FullName) { throw "PATH finds another yerux: $found" }
     if ((Invoke-Yerux --version) -ne "yerux $version") { throw 'wrong version' }
+    if (-not (Test-Path (Join-Path $install 'wasm\yerux.mjs'))) { throw 'the loader of WebAssembly modules is missing' }
     if (-not (Invoke-Yerux doctor).Contains('native:      ok')) { throw 'doctor: native is not ok' }
     Push-Location $work
     try {

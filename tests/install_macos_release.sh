@@ -34,6 +34,12 @@ for prefix in "$work/local" "$work/download" "$work/direct"; do
   rm -rf "$work/hello"
   (cd "$work" && "$prefix/bin/yerux" new hello >/dev/null)
   [ "$(cd "$work/hello" && "$prefix/bin/yerux" run)" = "Hello from Yerux!" ]
+  # the loader of WebAssembly modules is beside the compiler and runs one; without Node only the file is checked
+  [ -f "$prefix/lib/yerux-self/wasm/yerux.mjs" ]
+  (cd "$work/hello" && "$prefix/bin/yerux" build src/main.yx --target wasm32-web -o hello.wasm >/dev/null)
+  if command -v node >/dev/null 2>&1; then
+    [ "$(cd "$work/hello" && node "$prefix/lib/yerux-self/wasm/yerux.mjs" hello.wasm)" = "Hello from Yerux!" ]
+  fi
 done
 
 printf 'tampered\n' >>"$mirror/download/v$version/$name.tar.gz"

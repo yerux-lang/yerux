@@ -36,9 +36,12 @@ for stage in "${native_install_stages[@]}"; do
     { echo "not a macOS arm64 program: $name/bin/$stage" >&2; exit 1; }
   chmod 755 "$binary"
 done
+# the loader of `--target wasm32-web` modules, in bin/ so that the installer puts it beside the compiler
+mkdir -p "$work/$name/bin/wasm"
+install -m 644 tools/wasm/yerux.mjs "$work/$name/bin/wasm/yerux.mjs"
 install -m 755 install.sh "$work/$name/install.sh"
 install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$work/$name/"
-install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST,DESIGN-MACOS}.md \
+install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST,DESIGN-MACOS,DESIGN-IOS-WEB}.md \
   "$work/$name/docs/"
 mkdir -p "$out"
 env -u TAR_OPTIONS LC_ALL=C tar -C "$work" --format=ustar --sort=name --mtime="@$epoch" \

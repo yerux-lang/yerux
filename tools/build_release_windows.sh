@@ -25,10 +25,13 @@ if [[ -z $bundle ]]; then
 fi
 mkdir -p "$work/$name/docs"
 cp -R "$bundle/." "$work/$name/"
+# the loader of `--target wasm32-web` modules; the Windows compiler does not write them, it ships for those built elsewhere
+mkdir -p "$work/$name/wasm"
+install -m 644 tools/wasm/yerux.mjs "$work/$name/wasm/yerux.mjs"
 # a 64-bit PE compiler
 [[ $(head -c2 "$work/$name/yerux.exe") == MZ ]] || { echo "not a Windows program: $name/yerux.exe" >&2; exit 1; }
 install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$work/$name/"
-install -m 644 docs/{WINDOWS,GUIDE,STDLIB,ERRORS}.md "$work/$name/docs/"
+install -m 644 docs/{WINDOWS,GUIDE,STDLIB,ERRORS,DESIGN-IOS-WEB}.md "$work/$name/docs/"
 mkdir -p "$out"
 # sorted members with fixed times and modes, so that the same files give the same bytes
 python3 -I - "$work" "$name" "$out/$name.zip" "$epoch" <<'PY'

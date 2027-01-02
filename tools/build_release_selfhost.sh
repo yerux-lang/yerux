@@ -36,6 +36,8 @@ for stage in "${native_install_stages[@]}"; do
   YERUX_SELFHOST_STAGE_STACK=1 "$driver" build "selfhost/$stage.yx" --target aarch64 -o "$work/$arm64/bin/$stage"
 done
 cp -R "$work/$x64/bin/runtime" "$work/$arm64/bin/"
+# the loader of `--target wasm32-web` modules, in bin/ so that every installer puts it beside the compiler
+for name in "$x64" "$arm64"; do install -D -m 644 tools/wasm/yerux.mjs "$work/$name/bin/wasm/yerux.mjs"; done
 
 printf '%s\n' 'fn main() { print("release smoke") }' >"$work/smoke.yx"
 [[ $("$driver" --version) == "yerux-self $version" ]]
@@ -58,7 +60,7 @@ for name in "$x64" "$arm64"; do
   mkdir -p "$work/$name/docs"
   install -m 755 install.sh "$work/$name/install.sh"
   install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$work/$name/"
-  install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST}.md \
+  install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST,DESIGN-IOS-WEB}.md \
     "$work/$name/docs/"
   env -u TAR_OPTIONS LC_ALL=C tar -C "$work" --format=ustar --sort=name --mtime="@$epoch" \
     --owner=0 --group=0 --numeric-owner -cf - "$name" |

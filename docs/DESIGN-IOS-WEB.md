@@ -37,6 +37,15 @@ enable with two response headers, and atomics in the generator.
 
 ### State
 
+An installed release has the loader beside the compiler: `~/.local/lib/yerux-self/wasm/yerux.mjs`
+(`DIR/lib/yerux-self/wasm/yerux.mjs` with `--prefix DIR`), and `wasm\yerux.mjs` in the Windows zip, whose compiler does
+not write modules: there it only runs those built elsewhere. In a checkout it is `tools/wasm/yerux.mjs`.
+
+```
+yerux build app.yx --target wasm32-web -o app.wasm
+node ~/.local/lib/yerux-self/wasm/yerux.mjs app.wasm
+```
+
 `yerux build app.yx --target wasm32-web -o app.wasm` works (experimental; `selfhost/backend/wasm.yx`), and
 `node tools/wasm/yerux.mjs app.wasm` runs it. Of the 742 programs of `tests/` with a golden output, 586 give the same
 output and exit status as the native build; the other 156 are refused when they are built, each with its reason: files

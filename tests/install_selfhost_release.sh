@@ -47,6 +47,17 @@ for prefix in "$work/local" "$work/download" "$work/pinned" "$work/direct"; do
   cmp tests/fmt/ugly.expected "$work/formatted"
 done
 
+# every way of installing leaves the loader of WebAssembly modules, and a module runs with it. Without Node only the
+# file is checked, unless YERUX_NEED_NODE=1 (the CI jobs)
+node=$(type -P node || true)
+[[ -n $node || ${YERUX_NEED_NODE:-} != 1 ]] || { echo 'node is required and not there' >&2; exit 1; }
+for prefix in "$work/local" "$work/download" "$work/pinned" "$work/direct"; do
+  loader="$prefix/lib/yerux-self/wasm/yerux.mjs"
+  cmp tools/wasm/yerux.mjs "$loader"
+  PATH="$work/tools" "$prefix/bin/yerux" build "$work/smoke.yx" --target wasm32-web -o "$work/smoke.wasm"
+  if [[ -n $node ]]; then [[ $(cd "$work" && "$node" "$loader" smoke.wasm) == 42 ]]; fi
+done
+
 PATH="$work/tools" "$work/download/bin/yerux" doctor >"$work/doctor.log"
 grep -Fxq "yerux $version" "$work/doctor.log"
 grep -Fxq '  native:      ok' "$work/doctor.log"
@@ -96,3 +107,4 @@ cmp "$work/local/bin/yerux" "$work/download/bin/yerux"
 [[ $(PATH="$work/tools" "$work/download/bin/yerux" run "$work/smoke.yx") == 42 ]]
 
 printf 'selfhost release install on %s: local, latest, pinned, direct, and checksum rejection ok\n' "$arch"
+if [[ -n $node ]]; then echo 'a web module ran with each installed loader'; else echo 'web modules not run: no node'; fi

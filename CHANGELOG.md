@@ -12,6 +12,8 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   gives and `extern "C" fn` are what it calls. Files, sockets, processes, threads, `std.recover` and variadic `extern`
   are refused when the module is built ([DESIGN-IOS-WEB](docs/DESIGN-IOS-WEB.md)). Not on the Windows build of the
   compiler.
+- The release archives carry that loader, and installing puts it in `DIR/lib/yerux-self/wasm/yerux.mjs`
+  (`~/.local/lib/yerux-self/wasm/yerux.mjs` by default); in the Windows zip it is `wasm\yerux.mjs`.
 
 ## 3.17.1
 

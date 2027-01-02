@@ -124,10 +124,15 @@ jobs:
         with:
           path: ~/.cache/yerux-seed
           key: seed-${{ hashFiles('selfhost/seed.pin') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: scripts/release.sh dist
       - run: |
           (cd dist && sha256sum -c ./*.sha256)
           bash tests/install_selfhost_release.sh dist
+        env:
+          YERUX_NEED_NODE: "1"
       - uses: actions/upload-artifact@v4
         with:
           name: release-check-dist
@@ -147,7 +152,12 @@ jobs:
         with:
           name: release-check-dist
           path: dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: bash tests/install_selfhost_release.sh dist
+        env:
+          YERUX_NEED_NODE: "1"
   macos-arm64-build:
     # --target macos-arm64 (experimental): the programs are cross-compiled here and run by macos-arm64-run
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'

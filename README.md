@@ -19,6 +19,10 @@ Add `~/.local/bin` to `PATH` or run `sh install.sh --prefix DIR` to install else
 `ssh-keygen`, `tar`, `sha256sum` and `python3`; the compiler calls only a few coreutils (`mkdir`, `mktemp`, `mv`, `rm`, `cp`, `uname`, `env`, `realpath`,
 `timeout`) and `git` for Git dependencies (`yerux doctor` lists what is missing); it needs no `pwd`, `find` or `flock`.
 
+The loader of WebAssembly modules (`--target wasm32-web`, experimental) is installed as
+`DIR/lib/yerux-self/wasm/yerux.mjs`, `~/.local/lib/yerux-self/wasm/yerux.mjs` by default, and is `wasm\yerux.mjs` in the
+Windows zip: `node ~/.local/lib/yerux-self/wasm/yerux.mjs app.wasm`.
+
 See [Releasing Yerux](docs/RELEASING.md#install) for pinned and offline installs.
 
 On Windows x86-64, releases after 3.10.0 carry a zip archive with its SHA-256; there is no installer. In PowerShell:
