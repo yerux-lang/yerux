@@ -49,6 +49,8 @@ source selfhost/binary-seed.sh
 mkdir -m 755 "$stage/$name"
 commit=${YERUX_RELEASE_SOURCE_COMMIT:-$(git rev-parse HEAD)}
 pack_binary_seed "$selfhost" "$stage/$name/bin" "$version" "$commit" >/dev/null
+# the loader of `--target wasm32-web` modules, as tools/build_release_selfhost.sh puts it
+install -D -m 644 tools/wasm/yerux.mjs "$stage/$name/bin/wasm/yerux.mjs"
 find "$stage/$name/bin" -type d -exec chmod 755 {} +
 find "$stage/$name/bin" -type f -exec chmod 644 {} +
 for executable in "${native_install_stages[@]}"; do
@@ -66,7 +68,7 @@ cmp tests/fmt/ugly.expected "$stage/formatted.yx"
   mkdir -p "$stage/$name/bin" "$stage/$name/docs"
   install -m 755 install.sh "$stage/$name/install.sh"
   install -m 644 VERSION README.md SPEC.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$stage/$name/"
-  install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST}.md "$stage/$name/docs/"
+  install -m 644 docs/{GUIDE,STDLIB,ERRORS,ITERATORS,GENERICS,CLONE,ARRAYS,RELEASING,SELFHOST,DESIGN-IOS-WEB}.md "$stage/$name/docs/"
 )
 mkdir -p "$out"
 cp VERSION "$out/VERSION"
