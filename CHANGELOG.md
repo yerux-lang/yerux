@@ -2,7 +2,7 @@
 
 Compiler versions match `VERSION` and the release tag. The language roadmap is in `docs/ROADMAP.md`.
 
-## Unreleased
+## 3.18.0
 
 - On Windows, a timeout of `std.net` (`accept`, `read`, `connect`) no longer ends before the time asked for. Windows
   ends a wait on a tick of its clock, up to 15.6 ms early; the wait now asks for a tick more, so it may last that much
@@ -14,6 +14,7 @@ Compiler versions match `VERSION` and the release tag. The language roadmap is i
   compiler.
 - The release archives carry that loader, and installing puts it in `DIR/lib/yerux-self/wasm/yerux.mjs`
   (`~/.local/lib/yerux-self/wasm/yerux.mjs` by default); in the Windows zip it is `wasm\yerux.mjs`.
+- `yerux new` pins Yonder v1.17.0.
 
 ## 3.17.1
 
